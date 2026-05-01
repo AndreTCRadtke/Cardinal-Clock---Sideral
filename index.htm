@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head>
+<meta http-equiv="content-type" content="text/html; charset=UTF-8">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#080810">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Cardinal Clock</title>
+<style>
+:root{
+  --gold:#b08030;--gold2:#604820;--gold3:#302010;
+  --dark:#08080f;--dark2:#0e0e18;--dark3:#161620;
+  --text:#d8cca8;--dim:#503828;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+  background:var(--dark);color:var(--text);
+  font-family:'Courier New',monospace;
+  min-height:100vh;
+  display:flex;flex-direction:column;
+  align-items:center;justify-content:center;
+  gap:12px;padding:16px 0;
+}
+#title{font-size:8px;letter-spacing:8px;color:var(--gold2);text-transform:uppercase;text-align:center}
+
+/* Mostradores lado a lado em tela grande, empilhados no celular */
+#clocks{
+  display:flex;flex-wrap:wrap;
+  justify-content:center;gap:16px;
+}
+.clock-block{display:flex;flex-direction:column;align-items:center;gap:6px}
+.clock-label{font-size:7px;letter-spacing:4px;color:var(--dim);text-transform:uppercase}
+.clock-wrap{position:relative;width:256px;height:256px}
+canvas{position:absolute;top:0;left:0}
+
+/* Display digital sideral */
+#digital{font-size:32px;letter-spacing:4px;font-variant-numeric:tabular-nums;color:var(--text);text-align:center;line-height:32px}
+#date{font-size:8px;letter-spacing:4px;color:var(--gold2);text-align:center;text-transform:uppercase}
+#sid-label{font-size:7px;letter-spacing:3px;color:var(--dim);text-align:center}
+
+/* Display cardinal D·C·S */
+#cardinal-dcs{
+  font-size:20px;letter-spacing:2px;
+  font-variant-numeric:tabular-nums;
+  color:var(--gold);text-align:center;line-height:24px;
+}
+#dcs-label{font-size:7px;letter-spacing:3px;color:var(--dim);text-align:center}
+
+#pulse{width:8px;height:8px;background:var(--gold);margin:0 auto}
+#pulse.beat{animation:ring .4s ease-out forwards}
+@keyframes ring{0%{box-shadow:0 0 0 0 #b0803066}100%{box-shadow:0 0 0 16px #b0803000}}
+
+#controls{display:flex;flex-direction:column;align-items:center;gap:8px}
+label.btn{
+  display:inline-block;padding:8px 16px;border:1px solid var(--gold2);
+  color:var(--gold);font-size:8px;letter-spacing:4px;text-transform:uppercase;
+  cursor:pointer;background:var(--dark2);transition:background .15s;
+}
+label.btn:hover{background:var(--dark3)}
+#fileIn{display:none}
+#status{font-size:8px;letter-spacing:2px;color:var(--dim);text-align:center}
+button#toggleBtn{
+  padding:8px 32px;border:1px solid var(--gold2);background:var(--dark2);
+  color:var(--gold);font-size:8px;letter-spacing:8px;text-transform:uppercase;
+  cursor:pointer;font-family:'Courier New',monospace;
+  transition:background .15s,border-color .15s,color .15s;
+}
+button#toggleBtn:hover{background:var(--dark3)}
+button#toggleBtn.running{border-color:#40b060;color:#70d090}
+#beatCount{font-size:8px;letter-spacing:4px;color:var(--dim)}
+</style>
+</head>
+<body>
+
+<div id="title">⊕ cardinal clock · sideral</div>
+
+<div id="clocks">
+
+  <!-- Mostrador 1: Sideral convencional (H/M/S sideral) -->
+  <div class="clock-block">
+    <div class="clock-label">tempo sideral</div>
+    <div class="clock-wrap">
+      <canvas id="face1" width="256" height="256"></canvas>
+    </div>
+    <div id="digital">20:11:04</div>
+    <div id="date">SEX 1 MAI 2026</div>
+    <div id="sid-label">23h 56m 4,0905s · ciclo sideral</div>
+  </div>
+
+  <!-- Mostrador 2: Cardinal D·C·S (8 divisões · 128 ciclos · ~84s) -->
+  <div class="clock-block">
+    <div class="clock-label">tempo cardinal</div>
+    <div class="clock-wrap">
+      <canvas id="face2" width="256" height="256"></canvas>
+    </div>
+    <div id="cardinal-dcs">7 · 096 · 36</div>
+    <div id="dcs-label">divisão · ciclo · segundo</div>
+  </div>
+
+</div>
+
+<div id="pulse"></div>
+
+<div id="controls">
+  <label class="btn" for="fileIn">▣ jaspe.wav</label>
+  <input type="file" id="fileIn" accept="audio/*">
+  <div id="status">sem arquivo · tom sintético</div>
+  <button id="toggleBtn">▶ iniciar</button>
+  <div id="beatCount">· 0 ·</div>
+</div>
+
+<script>
+// ═══════════════════════════════════════════════════════
+//  SISTEMA CARDINAL — constantes
+//  Dia sideral: 86164.0905 s
+//  8 divisões  × 128 ciclos = 1024 ciclos/dia  (2³ × 2⁷ = 2¹⁰)
+//  Cada divisão = SIDEREAL/8   = 10770.5113125 s
+//  Cada ciclo   = CARD_PERIOD  = 84.14461962890625 s  (÷2¹⁰)
+// ═══════════════════════════════════════════════════════
+const SIDEREAL    = 86164.0905;
+const SID_HALF    = SIDEREAL / 2;
+const SID_HOUR    = SIDEREAL / 24;
+const CARD_DIV    = SIDEREAL / 8;          // 1 divisão cardinal = 10770.51 s
+const CARD_PERIOD = 84.14461962890625;     // 1 ciclo cardinal   = CARD_DIV/128
+const CYCLES_PER_DIV = 128;               // 2⁷ — exato
+const INTERVAL    = 1.31475968170166015625;
+const LOOKAHEAD   = 0.1;
+const SCHED_MS    = 16;
+const SOLAR_TO_SID = 86400 / SIDEREAL;
+const S = 256, C = 128;
+const LEVELS = [128,64,32,16,8,4];
+
+// ── Áudio ───────────────────────────────────────────────
+let audioCtx=null, audioBuffer=null;
+let running=false, nextBeat=0, schedTimer=null, beats=0;
+
+const $toggle = document.getElementById('toggleBtn');
+const $status = document.getElementById('status');
+const $pulse  = document.getElementById('pulse');
+const $beats  = document.getElementById('beatCount');
+const $file   = document.getElementById('fileIn');
+const $digi   = document.getElementById('digital');
+const $date   = document.getElementById('date');
+const $dcs    = document.getElementById('cardinal-dcs');
+
+$file.addEventListener('change', async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  $status.textContent='carregando…';
+  if(!audioCtx) mkCtx();
+  audioCtx.decodeAudioData(await f.arrayBuffer(),
+    b=>{audioBuffer=b; $status.textContent='✓ '+f.name;},
+    ()=>{$status.textContent='✗ erro';}
+  );
+});
+
+function mkCtx(){audioCtx=new(window.AudioContext||window.webkitAudioContext)();}
+
+function tone(when){
+  const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination);
+  o.type='sine'; o.frequency.value=880;
+  g.gain.setValueAtTime(0,when);
+  g.gain.linearRampToValueAtTime(.28,when+.005);
+  g.gain.exponentialRampToValueAtTime(.0001,when+.18);
+  o.start(when); o.stop(when+.2);
+}
+
+function playAt(when){
+  if(audioBuffer){
+    const s=audioCtx.createBufferSource();
+    s.buffer=audioBuffer; s.connect(audioCtx.destination); s.start(when);
+  } else tone(when);
+  const delay=(when-audioCtx.currentTime)*1000;
+  setTimeout(()=>{
+    $pulse.classList.remove('beat');
+    void $pulse.offsetWidth;
+    $pulse.classList.add('beat');
+    $beats.textContent='· '+(++beats)+' ·';
+  },Math.max(0,delay));
+}
+
+function sched(){
+  if(!running) return;
+  while(nextBeat<audioCtx.currentTime+LOOKAHEAD){playAt(nextBeat); nextBeat+=INTERVAL;}
+  schedTimer=setTimeout(sched,SCHED_MS);
+}
+
+$toggle.addEventListener('click',()=>{
+  if(!running){
+    if(!audioCtx) mkCtx();
+    if(audioCtx.state==='suspended') audioCtx.resume();
+    running=true; beats=0;
+
+    // Sincroniza com a próxima batida cardinal
+    const sid         = getSiderealSec();
+    const withinCycle = sid % CARD_PERIOD;
+    const beatPos     = withinCycle % INTERVAL;          // posição dentro da batida atual
+    const sidToNext   = INTERVAL - beatPos;              // s siderais até próxima batida
+    const realToNext  = sidToNext / SOLAR_TO_SID;
+    nextBeat = audioCtx.currentTime + realToNext;
+
+    sched();
+    $toggle.textContent='⏹ parar'; $toggle.classList.add('running');
+  } else {
+    running=false; clearTimeout(schedTimer);
+    $toggle.textContent='▶ iniciar'; $toggle.classList.remove('running');
+  }
+});
+
+// ── Tempo sideral ────────────────────────────────────────
+function getSiderealSec(){
+  const n=new Date();
+  const sol=n.getHours()*3600+n.getMinutes()*60+n.getSeconds()+n.getMilliseconds()/1000;
+  return (sol*SOLAR_TO_SID)%SIDEREAL;
+}
+
+// ── Tempo cardinal D·C·B ─────────────────────────────────
+// D = divisão (1–8), C = ciclo na divisão (1–128), B = batida no ciclo (1–64)
+// CARD_PERIOD / INTERVAL = 64 exatos (2⁶)
+const BEATS_PER_CYCLE = 64; // 2⁶ — exato
+
+function getCardinalDCS(sid){
+  const divIdx      = Math.floor(sid / CARD_DIV);
+  const withinDiv   = sid % CARD_DIV;
+  const cycleIdx    = Math.floor(withinDiv / CARD_PERIOD);
+  const withinCycle = withinDiv % CARD_PERIOD;
+  const beatIdx     = Math.floor(withinCycle / INTERVAL); // 0–63
+  return {
+    d: divIdx + 1,        // 1–8
+    c: cycleIdx + 1,      // 1–128
+    b: beatIdx + 1        // 1–64
+  };
+}
+
+// ═══════════════════════════════════════════════════════
+//  MOSTRADOR 1 — Sideral convencional
+// ═══════════════════════════════════════════════════════
+const cv1 = document.getElementById('face1');
+const cx1 = cv1.getContext('2d');
+
+function drawBG(cx, showMinorDivs, numMajor){
+  cx.fillStyle='#08080f'; cx.fillRect(0,0,S,S);
+
+  // Linhas cardinais
+  cx.save(); cx.strokeStyle='rgba(80,50,10,0.22)'; cx.lineWidth=1;
+  [[0,C,S,C],[C,0,C,S],[0,0,S,S],[S,0,0,S]].forEach(([x1,y1,x2,y2])=>{
+    cx.beginPath(); cx.moveTo(x1,y1); cx.lineTo(x2,y2); cx.stroke();
+  });
+  cx.restore();
+
+  // Fractal geobinário
+  LEVELS.forEach((r,i)=>{
+    const a=0.05+i*0.055;
+    cx.beginPath(); cx.arc(C,C,r,0,Math.PI*2);
+    cx.strokeStyle=`rgba(140,90,20,${a})`; cx.lineWidth=1; cx.stroke();
+    cx.strokeStyle=`rgba(100,65,15,${a})`;
+    cx.strokeRect(C-r,C-r,r*2,r*2);
+    cx.beginPath();
+    cx.moveTo(C,C-r); cx.lineTo(C+r,C); cx.lineTo(C,C+r); cx.lineTo(C-r,C); cx.closePath();
+    cx.strokeStyle=`rgba(120,75,18,${a*0.7})`; cx.stroke();
+  });
+
+  // Marcadores — numMajor divisões principais
+  const total = showMinorDivs;
+  for(let i=0;i<total;i++){
+    const a=(i/total)*Math.PI*2-Math.PI/2;
+    const isMaj = i%(total/numMajor)===0;
+    const isCard = numMajor===8 ? i%(total/8)===0 : i%15===0;
+    const rIn = isCard ? C-22 : isMaj ? C-14 : C-7;
+    cx.beginPath();
+    cx.moveTo(C+Math.cos(a)*rIn, C+Math.sin(a)*rIn);
+    cx.lineTo(C+Math.cos(a)*(C-2), C+Math.sin(a)*(C-2));
+    cx.strokeStyle = isCard ? '#c09040' : isMaj ? '#503020' : '#201408';
+    cx.lineWidth = isCard ? 2 : 1;
+    cx.stroke();
+  }
+
+  // Números das divisões principais
+  cx.font='bold 11px Courier New'; cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillStyle='#a07838';
+  for(let i=0;i<numMajor;i++){
+    const a=(i/numMajor)*Math.PI*2-Math.PI/2;
+    const rx=C+Math.cos(a)*(C-30), ry=C+Math.sin(a)*(C-30);
+    cx.fillText(i===0 ? numMajor : i, rx, ry);
+  }
+
+  // Losangos N·L·S·O
+  [0,Math.PI/2,Math.PI,Math.PI*3/2].forEach(ang=>{
+    const x=C+Math.cos(ang-Math.PI/2)*(C-10);
+    const y=C+Math.sin(ang-Math.PI/2)*(C-10);
+    cx.save(); cx.translate(x,y); cx.rotate(Math.PI/4);
+    cx.fillStyle='#c09040'; cx.fillRect(-3,-3,6,6); cx.restore();
+  });
+}
+
+function hand(cx, angle, len, w, color){
+  cx.beginPath(); cx.moveTo(C,C);
+  cx.lineTo(C+Math.cos(angle)*len, C+Math.sin(angle)*len);
+  cx.strokeStyle=color; cx.lineWidth=w; cx.lineCap='square'; cx.stroke();
+}
+
+function centerDot(cx){
+  cx.save(); cx.translate(C,C); cx.rotate(Math.PI/4);
+  cx.fillStyle='#e05818'; cx.fillRect(-4,-4,8,8); cx.restore();
+  cx.beginPath(); cx.arc(C,C,2,0,Math.PI*2);
+  cx.fillStyle='#ffe8c0'; cx.fill();
+}
+
+function drawFace1(sid){
+  drawBG(cx1, 60, 12); // 60 marcadores, 12 principais (sideral convencional)
+
+  // Ponteiro hora: 1 volta = SID_HALF
+  const hA=(sid%SID_HALF/SID_HALF)*Math.PI*2-Math.PI/2;
+  // Ponteiro minuto: 1 volta = SID_HOUR
+  const mA=(sid%SID_HOUR/SID_HOUR)*Math.PI*2-Math.PI/2;
+  // Ponteiro cardinal: 1 volta = CARD_PERIOD
+  const cA=(sid%CARD_PERIOD/CARD_PERIOD)*Math.PI*2-Math.PI/2;
+
+  hand(cx1, hA, 64, 4, '#c09040');
+  hand(cx1, mA, 96, 2, '#d8c890');
+  hand(cx1, cA,112, 1, '#e05818');
+  hand(cx1, cA+Math.PI, 16, 1, '#e05818');
+  centerDot(cx1);
+}
+
+// ═══════════════════════════════════════════════════════
+//  MOSTRADOR 2 — Cardinal D·C·S
+//  "Hora"   = divisão (1–8)  → 1 volta = SIDEREAL
+//  "Minuto" = ciclo (1–128)  → 1 volta = CARD_DIV  (=SIDEREAL/8)
+//  "Segundo"= tempo no ciclo → 1 volta = CARD_PERIOD (=84.14…s)
+// ═══════════════════════════════════════════════════════
+const cv2 = document.getElementById('face2');
+const cx2 = cv2.getContext('2d');
+
+function drawFace2(sid){
+  drawBG(cx2, 128, 8); // 128 marcadores, 8 principais (divisões cardinais)
+
+  // Ponteiro "hora" cardinal: 1 volta = SIDEREAL (passa pelas 8 divisões)
+  const hA=(sid/SIDEREAL)*Math.PI*2-Math.PI/2;
+  // Ponteiro "minuto" cardinal: 1 volta = CARD_DIV (passa pelos 128 ciclos)
+  const mA=(sid%CARD_DIV/CARD_DIV)*Math.PI*2-Math.PI/2;
+  // Ponteiro "segundo" cardinal: 1 volta = CARD_PERIOD
+  const cA=(sid%CARD_PERIOD/CARD_PERIOD)*Math.PI*2-Math.PI/2;
+
+  hand(cx2, hA, 56, 4, '#c09040');
+  hand(cx2, mA, 88, 2, '#d8c890');
+  hand(cx2, cA,108, 1, '#e05818');
+  hand(cx2, cA+Math.PI, 16, 1, '#e05818');
+  centerDot(cx2);
+}
+
+// ═══════════════════════════════════════════════════════
+//  DISPLAYS DIGITAIS
+// ═══════════════════════════════════════════════════════
+const DIAS =['DOM','SEG','TER','QUA','QUI','SEX','SÁB'];
+const MESES=['JAN','FEV','MAR','ABR','MAI','JUN','JUL','AGO','SET','OUT','NOV','DEZ'];
+const pad  = x=>String(x).padStart(2,'0');
+const pad3 = x=>String(x).padStart(3,'0');
+
+function updDisplays(){
+  const sid = getSiderealSec();
+
+  // Sideral HH:MM:SS
+  const sh=Math.floor(sid/3600), sm=Math.floor((sid%3600)/60), ss=Math.floor(sid%60);
+  $digi.textContent=`${pad(sh)}:${pad(sm)}:${pad(ss)}`;
+
+  // Data solar
+  const n=new Date();
+  $date.textContent=`${DIAS[n.getDay()]} ${n.getDate()} ${MESES[n.getMonth()]} ${n.getFullYear()}`;
+
+  // Cardinal D·C·B  (8 · 128 · 64 = 65536 = 2¹⁶ batidas/dia)
+  const {d,c,b}=getCardinalDCS(sid);
+  $dcs.textContent=`${d} · ${pad3(c)} · ${pad(b)}`;
+}
+
+// ── Loop principal ───────────────────────────────────────
+(function loop(){
+  const sid=getSiderealSec();
+  drawFace1(sid);
+  drawFace2(sid);
+  updDisplays();
+  requestAnimationFrame(loop);
+})();
+</script>
+
+
+</body></html>
